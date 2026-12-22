@@ -209,40 +209,51 @@ def run_linux_flash_helper(iso_path: Path, device_path: str, verify: bool = True
         start_ts = time.monotonic()
         last_emit = 0.0
 
-        with iso_path.open("rb") as src, open(device_path, "wb", buffering=0) as dst:
-            while True:
-                chunk = src.read(CHUNK_SIZE)
-                if not chunk:
-                    break
-                dst.write(chunk)
-                write_hash.update(chunk)
-                written += len(chunk)
+        # Use O_DSYNC so progress and MB/s reflect real physical USB writes rather
+        # than filling the Linux RAM page cache and stalling for minutes at fsync().
+        open_flags = os.O_WRONLY | getattr(os, "O_DSYNC", getattr(os, "O_SYNC", 0))
+        dst_fd = os.open(device_path, open_flags)
+        try:
+            with iso_path.open("rb") as src, os.fdopen(dst_fd, "wb", buffering=0) as dst:
+                while True:
+                    chunk = src.read(CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    dst.write(chunk)
+                    write_hash.update(chunk)
+                    written += len(chunk)
 
-                now = time.monotonic()
-                if now - last_emit >= 0.2 or written >= iso_size:
-                    elapsed = max(now - start_ts, 0.001)
-                    speed = (written / (1024 * 1024)) / elapsed
-                    frac = min(written / iso_size, 1.0)
-                    _emit_json_progress(
-                        ProgressUpdate(
-                            phase="writing",
-                            fraction=frac * (0.8 if verify else 0.95),
-                            bytes_done=written,
-                            bytes_total=iso_size,
-                            speed_mb_s=speed,
+                    now = time.monotonic()
+                    if now - last_emit >= 0.25 or written >= iso_size:
+                        elapsed = max(now - start_ts, 0.001)
+                        speed = (written / (1024 * 1024)) / elapsed
+                        frac = min(written / iso_size, 1.0)
+                        _emit_json_progress(
+                            ProgressUpdate(
+                                phase="writing",
+                                fraction=frac * (0.8 if verify else 0.95),
+                                bytes_done=written,
+                                bytes_total=iso_size,
+                                speed_mb_s=speed,
+                            )
                         )
-                    )
-                    last_emit = now
+                        last_emit = now
 
-            _emit_json_progress(
-                ProgressUpdate(
-                    phase="syncing",
-                    fraction=0.82 if verify else 0.97,
-                    bytes_done=iso_size,
-                    bytes_total=iso_size,
+                _emit_json_progress(
+                    ProgressUpdate(
+                        phase="syncing",
+                        fraction=0.82 if verify else 0.97,
+                        bytes_done=iso_size,
+                        bytes_total=iso_size,
+                    )
                 )
-            )
-            os.fsync(dst.fileno())
+                os.fsync(dst.fileno())
+        except Exception:
+            try:
+                os.close(dst_fd)
+            except OSError:
+                pass
+            raise
 
         subprocess.run(["sync"], check=False)
 
