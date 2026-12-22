@@ -17,6 +17,7 @@ from pinguin_drive import APP_NAME, __version__  # noqa: E402
 from pinguin_drive.backend import get_backend  # noqa: E402
 from pinguin_drive.i18n import set_language  # noqa: E402
 from pinguin_drive.models import FormatFilesystem  # noqa: E402
+from pinguin_drive.settings import load_saved_language  # noqa: E402
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -74,6 +75,10 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.lang:
         set_language(args.lang)
+    else:
+        saved_lang = load_saved_language()
+        if saved_lang:
+            set_language(saved_lang)
 
     # Privileged helper modes (invoked via pkexec on Linux or UAC runas on Windows)
     if args.helper_flash:

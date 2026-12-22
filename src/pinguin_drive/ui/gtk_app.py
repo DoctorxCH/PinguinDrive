@@ -25,6 +25,9 @@ from ..distros import (
 )
 from ..i18n import available_languages_detailed, get_language, get_language_flag, set_language, t
 from ..models import DistroInfo, FormatFilesystem, IsoFileInfo, OperationResult, ProgressUpdate, UsbDrive
+from ..settings import save_language
+from .dialogs import BugReportDialog, SupportDialog
+from .suite_dialog import PinguinAppsDialog, add_suite_about_links
 
 CSS = """
 .distro-card {
@@ -82,6 +85,11 @@ CSS = """
     border-radius: 14px;
     padding: 10px;
 }
+.lang-pill {
+    font-weight: 600;
+    padding-left: 8px;
+    padding-right: 8px;
+}
 .subtle-donate {
     opacity: 0.72;
     font-size: 0.88em;
@@ -137,6 +145,8 @@ class PinguinDriveWindow(Adw.ApplicationWindow):
                 self.selected_distro = get_distro_by_id(self.selected_iso.matched_distro_id)
             self.current_step = 2
 
+        self._toast_overlay = Adw.ToastOverlay()
+        self.set_content(self._toast_overlay)
         self._setup_actions()
         self._build_ui()
 
@@ -149,10 +159,21 @@ class PinguinDriveWindow(Adw.ApplicationWindow):
         support_action.connect("activate", lambda *_: self._show_support_dialog())
         self.add_action(support_action)
 
+        suite_action = Gio.SimpleAction.new("suite", None)
+        suite_action.connect("activate", lambda *_: self._show_suite_dialog())
+        self.add_action(suite_action)
+
+        contact_action = Gio.SimpleAction.new("contact", None)
+        contact_action.connect("activate", lambda *_: self._show_contact_dialog())
+        self.add_action(contact_action)
+
+    def _show_toast(self, message: str) -> None:
+        self._toast_overlay.add_toast(Adw.Toast(title=message))
+
     def _build_ui(self) -> None:
         toolbar_view = Adw.ToolbarView()
 
-        # HeaderBar
+        # HeaderBar (exact DoctorxCH Pinguin suite layout)
         header = Adw.HeaderBar()
 
         self.view_stack = Adw.ViewStack()
@@ -161,9 +182,35 @@ class PinguinDriveWindow(Adw.ApplicationWindow):
         self.view_switcher.set_policy(Adw.ViewSwitcherPolicy.WIDE)
         header.set_title_widget(self.view_switcher)
 
-        # Left: visible language switcher flag button
+        # Right cluster: [🇩🇪 DE] [All Pinguin Apps] [Bug/Contact] [Menu]
+        menu = Gio.Menu()
+        menu.append(t("suite.menu"), "win.suite")
+        menu.append(t("contact.title"), "win.contact")
+        support_sec = Gio.Menu()
+        support_sec.append(t("menu.support"), "win.support")
+        support_sec.append(t("menu.about"), "win.about")
+        menu.append_section(None, support_sec)
+        menu_btn = Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu)
+        menu_btn.set_tooltip_text(t("header.menu_tooltip"))
+        header.pack_end(menu_btn)
+
+        contact_btn = Gtk.Button(icon_name="mail-send-symbolic")
+        contact_btn.add_css_class("flat")
+        contact_btn.set_tooltip_text(t("header.contact_tooltip"))
+        contact_btn.connect("clicked", lambda *_: self._show_contact_dialog())
+        header.pack_end(contact_btn)
+
+        suite_btn = Gtk.Button(icon_name="view-app-grid-symbolic")
+        suite_btn.add_css_class("flat")
+        suite_btn.set_tooltip_text(t("suite.menu"))
+        suite_btn.connect("clicked", lambda *_: self._show_suite_dialog())
+        header.pack_end(suite_btn)
+
+        current_code = get_language()
         lang_btn = Gtk.MenuButton()
-        lang_btn.set_label(get_language_flag())
+        lang_btn.add_css_class("flat")
+        lang_btn.add_css_class("lang-pill")
+        lang_btn.set_label(f"{get_language_flag(current_code)} {current_code.upper()}")
         lang_btn.set_tooltip_text(t("header.language_tooltip"))
         lang_popover = Gtk.Popover()
         lang_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -172,28 +219,19 @@ class PinguinDriveWindow(Adw.ApplicationWindow):
         lang_box.set_margin_start(6)
         lang_box.set_margin_end(6)
         for code, flag, native_name in available_languages_detailed():
-            btn = Gtk.Button(label=f"{flag}  {native_name}")
+            btn = Gtk.Button()
             btn.add_css_class("flat")
-            if code == get_language():
-                btn.add_css_class("suggested-action")
+            inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            inner.append(Gtk.Label(label=flag))
+            inner.append(Gtk.Label(label=native_name, xalign=0, hexpand=True))
+            if code == current_code:
+                inner.append(Gtk.Image.new_from_icon_name("object-select-symbolic"))
+            btn.set_child(inner)
             btn.connect("clicked", self._on_select_language, code, lang_popover)
             lang_box.append(btn)
         lang_popover.set_child(lang_box)
         lang_btn.set_popover(lang_popover)
-        header.pack_start(lang_btn)
-
-        # Right: Contact/Bug button + Main Menu
-        contact_btn = Gtk.Button(icon_name="mail-unread-symbolic")
-        contact_btn.set_tooltip_text(t("header.contact_tooltip"))
-        contact_btn.connect("clicked", lambda *_: self._show_contact_dialog())
-        header.pack_end(contact_btn)
-
-        menu = Gio.Menu()
-        menu.append(t("menu.support"), "win.support")
-        menu.append(t("menu.about"), "win.about")
-        menu_btn = Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu)
-        menu_btn.set_tooltip_text(t("header.menu_tooltip"))
-        header.pack_end(menu_btn)
+        header.pack_end(lang_btn)
 
         toolbar_view.add_top_bar(header)
 
@@ -215,7 +253,7 @@ class PinguinDriveWindow(Adw.ApplicationWindow):
         self.view_stack.connect("notify::visible-child-name", self._on_tab_changed)
 
         toolbar_view.set_content(self.view_stack)
-        self.set_content(toolbar_view)
+        self._toast_overlay.set_child(toolbar_view)
 
     def _on_tab_changed(self, stack: Adw.ViewStack, _param: object) -> None:
         name = stack.get_visible_child_name()
@@ -226,6 +264,7 @@ class PinguinDriveWindow(Adw.ApplicationWindow):
         popover.popdown()
         if code != get_language():
             set_language(code)
+            save_language(code)
             self._build_ui()
 
     # ------------------------------------------------------------------
@@ -1158,60 +1197,18 @@ class PinguinDriveWindow(Adw.ApplicationWindow):
         dlg.set_website(REPO_URL)
         dlg.set_issue_url(ISSUES_URL)
         dlg.set_license_type(Gtk.License.MIT_X11)
-        dlg.add_link(t("about.donate_link"), DONATE_URL)
+        dlg.add_link(GLib.markup_escape_text(t("about.donate_link")), DONATE_URL)
+        add_suite_about_links(dlg)
         dlg.present(self)
 
     def _show_support_dialog(self) -> None:
-        dlg = Adw.Dialog()
-        dlg.set_title(t("support.title"))
-        dlg.set_content_width(360)
+        SupportDialog(self).present(self)
 
-        toolbar = Adw.ToolbarView()
-        toolbar.add_top_bar(Adw.HeaderBar())
-
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        box.set_margin_top(16)
-        box.set_margin_bottom(20)
-        box.set_margin_start(20)
-        box.set_margin_end(20)
-        box.set_halign(Gtk.Align.CENTER)
-
-        body = Gtk.Label(label=t("support.body"))
-        body.set_wrap(True)
-        body.set_justify(Gtk.Justification.CENTER)
-        box.append(body)
-
-        qr_path = _qr_asset_path()
-        if qr_path.is_file():
-            qr_wrap = Gtk.Box()
-            qr_wrap.add_css_class("qr-container")
-            qr_wrap.set_halign(Gtk.Align.CENTER)
-            pic = Gtk.Picture.new_for_filename(str(qr_path))
-            pic.set_size_request(180, 180)
-            pic.set_can_shrink(True)
-            qr_wrap.append(pic)
-            box.append(qr_wrap)
-
-        open_btn = Gtk.Button(label=t("support.open_link"))
-        open_btn.add_css_class("suggested-action")
-        open_btn.set_halign(Gtk.Align.CENTER)
-        open_btn.connect("clicked", lambda *_: webbrowser.open(DONATE_URL))
-        box.append(open_btn)
-
-        toolbar.set_content(box)
-        dlg.set_child(toolbar)
-        dlg.present(self)
+    def _show_suite_dialog(self) -> None:
+        PinguinAppsDialog(self).present(self)
 
     def _show_contact_dialog(self) -> None:
-        dlg = Adw.AlertDialog(
-            heading=t("contact.title"),
-            body=f"{t('contact.body')}\n\n{ISSUES_URL}",
-        )
-        dlg.add_response("close", t("support.close"))
-        dlg.add_response("open", t("contact.open_issues"))
-        dlg.set_response_appearance("open", Adw.ResponseAppearance.SUGGESTED)
-        dlg.connect("response", lambda _d, r: webbrowser.open(ISSUES_URL) if r == "open" else None)
-        dlg.present(self)
+        BugReportDialog(self, on_toast=self._show_toast).present(self)
 
 
 class PinguinDriveGtkApp(Adw.Application):

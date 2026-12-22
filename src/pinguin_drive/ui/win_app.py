@@ -30,6 +30,7 @@ from ..distros import (
 )
 from ..i18n import available_languages_detailed, get_language, get_language_flag, set_language, t
 from ..models import DistroInfo, FormatFilesystem, IsoFileInfo, OperationResult, ProgressUpdate, UsbDrive
+from ..settings import save_language
 
 
 def _qr_asset_path() -> Path:
@@ -706,6 +707,7 @@ class PinguinDriveWindowsApp:
         cur = get_language()
         idx = (langs.index(cur) + 1) % len(langs) if cur in langs else 0
         set_language(langs[idx])
+        save_language(langs[idx])
         self._build_ui()
 
     def _switch_tab(self, tab: str) -> None:
