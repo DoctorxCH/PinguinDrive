@@ -23,6 +23,7 @@ from ..backend import get_backend
 from ..distros import (
     BOOT_KEY_GUIDE,
     DISTRO_CATALOG,
+    compare_sha256,
     compute_sha256,
     find_recent_isos,
     get_distro_by_id,
@@ -68,6 +69,8 @@ class PinguinDriveWindowsApp:
         self.opened_distro_name: Optional[str] = None
         self.selected_iso: Optional[IsoFileInfo] = None
         self.iso_sha256: Optional[str] = None
+        self.sha_expected_input: str = ""
+        self.sha_expanded: bool = False
         self.recent_isos: List[IsoFileInfo] = find_recent_isos()
         self.usb_drives: List[UsbDrive] = self.backend.list_usb_drives()
         self.selected_drive_id: Optional[str] = (
@@ -351,30 +354,64 @@ class PinguinDriveWindowsApp:
                 text_color=("gray40", "gray65"),
                 font=ctk.CTkFont(size=12),
                 anchor="w",
-            ).pack(fill="x", padx=14, pady=(0, 8))
-
-            sha_row = ctk.CTkFrame(sel_card, fg_color="transparent")
-            sha_row.pack(fill="x", padx=14, pady=(0, 12))
-            self.sha_btn = ctk.CTkButton(
-                sha_row,
-                text=t("step2.verify_sha"),
-                fg_color="transparent",
-                border_width=1,
-                command=self._start_sha256,
-            )
-            self.sha_btn.pack(side="left")
-            self.sha_lbl = ctk.CTkLabel(
-                sha_row,
-                text=t("step2.sha_result", digest=self.iso_sha256) if self.iso_sha256 else "",
-                font=ctk.CTkFont(family="Consolas", size=11),
-                wraplength=560,
-                anchor="w",
-            )
-            self.sha_lbl.pack(side="left", padx=10)
+            ).pack(fill="x", padx=14, pady=(0, 12))
         else:
             ctk.CTkLabel(
                 sel_card, text=t("step2.no_file"), text_color=("gray40", "gray65"), anchor="w"
             ).pack(fill="x", padx=14, pady=14)
+
+        if self.selected_iso:
+            sha_wrap = ctk.CTkFrame(parent, corner_radius=12)
+            sha_wrap.pack(fill="x", padx=6, pady=6)
+            arrow = "▾" if self.sha_expanded else "▸"
+            ctk.CTkButton(
+                sha_wrap,
+                text=f"{arrow}  {t('step2.sha_expander_title')}",
+                anchor="w",
+                fg_color="transparent",
+                text_color=("gray10", "gray90"),
+                font=ctk.CTkFont(size=14, weight="bold"),
+                command=self._toggle_sha_panel,
+            ).pack(fill="x", padx=10, pady=(8, 4))
+
+            if self.sha_expanded:
+                ctk.CTkLabel(
+                    sha_wrap,
+                    text=t("step2.sha_explain"),
+                    text_color=("gray35", "gray70"),
+                    anchor="w",
+                    justify="left",
+                    wraplength=780,
+                ).pack(fill="x", padx=14, pady=(2, 8))
+
+                self.win_sha_expected_var = tk.StringVar(value=self.sha_expected_input)
+                self.win_sha_expected_var.trace_add("write", lambda *_: self._on_win_sha_input())
+                ctk.CTkEntry(
+                    sha_wrap,
+                    textvariable=self.win_sha_expected_var,
+                    placeholder_text=t("step2.sha_expected_label"),
+                ).pack(fill="x", padx=14, pady=(0, 8))
+
+                self.sha_btn = ctk.CTkButton(
+                    sha_wrap, text=t("step2.verify_sha"), command=self._start_sha256
+                )
+                self.sha_btn.pack(anchor="w", padx=14, pady=(0, 8))
+
+                self.sha_status_lbl = ctk.CTkLabel(
+                    sha_wrap, text="", anchor="w", justify="left", wraplength=780
+                )
+                self.sha_status_lbl.pack(fill="x", padx=14, pady=(0, 4))
+
+                self.sha_lbl = ctk.CTkLabel(
+                    sha_wrap,
+                    text="",
+                    font=ctk.CTkFont(family="Consolas", size=11),
+                    text_color=("gray40", "gray65"),
+                    wraplength=780,
+                    anchor="w",
+                )
+                self.sha_lbl.pack(fill="x", padx=14, pady=(0, 12))
+                self._refresh_win_sha_ui()
 
         ctk.CTkLabel(
             parent, text=t("step2.recent_title"), font=ctk.CTkFont(size=15, weight="bold"), anchor="w"
@@ -740,6 +777,7 @@ class PinguinDriveWindowsApp:
         if chosen:
             self.selected_iso = inspect_iso_file(Path(chosen))
             self.iso_sha256 = None
+            self.recent_isos = find_recent_isos()
             self._build_ui()
 
     def _pick_iso(self, iso: IsoFileInfo) -> None:
@@ -751,19 +789,44 @@ class PinguinDriveWindowsApp:
         self.recent_isos = find_recent_isos()
         self._build_ui()
 
+    def _toggle_sha_panel(self) -> None:
+        self.sha_expanded = not self.sha_expanded
+        self._build_ui()
+
+    def _on_win_sha_input(self) -> None:
+        if hasattr(self, "win_sha_expected_var"):
+            self.sha_expected_input = self.win_sha_expected_var.get()
+            self._refresh_win_sha_ui()
+
+    def _refresh_win_sha_ui(self) -> None:
+        if not hasattr(self, "sha_status_lbl") or not hasattr(self, "sha_lbl"):
+            return
+        if not self.iso_sha256:
+            self.sha_status_lbl.configure(text="")
+            self.sha_lbl.configure(text="")
+            return
+        self.sha_lbl.configure(text=t("step2.sha_result", digest=self.iso_sha256))
+        match = compare_sha256(self.iso_sha256, self.sha_expected_input)
+        if match is True:
+            self.sha_status_lbl.configure(text=t("step2.sha_match"), text_color=("#15803d", "#4ade80"))
+        elif match is False:
+            self.sha_status_lbl.configure(text=t("step2.sha_mismatch"), text_color=("#dc2626", "#f87171"))
+        else:
+            self.sha_status_lbl.configure(
+                text=t("step2.sha_no_expected"), text_color=("gray30", "gray75")
+            )
+
     def _start_sha256(self) -> None:
         if not self.selected_iso:
             return
         target = self.selected_iso.path
-        if hasattr(self, "sha_lbl"):
-            self.sha_lbl.configure(text=t("step2.sha_computing"))
+        if hasattr(self, "sha_status_lbl"):
+            self.sha_status_lbl.configure(text=t("step2.sha_computing"))
 
         def worker() -> None:
             digest = compute_sha256(target)
             self.iso_sha256 = digest
-            self.root.after(
-                0, lambda: self.sha_lbl.configure(text=t("step2.sha_result", digest=digest))
-            )
+            self.root.after(0, self._refresh_win_sha_ui)
 
         threading.Thread(target=worker, daemon=True).start()
 

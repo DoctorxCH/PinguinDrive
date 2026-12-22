@@ -10,7 +10,9 @@ from pathlib import Path
 from pinguin_drive.distros import (
     BOOT_KEY_GUIDE,
     DISTRO_CATALOG,
+    compare_sha256,
     compute_sha256,
+    extract_sha256_token,
     find_recent_isos,
     get_distro_by_id,
     guess_distro_from_filename,
@@ -62,6 +64,14 @@ class TestDistros(unittest.TestCase):
 
             expected = hashlib.sha256(b"hello world").hexdigest()
             self.assertEqual(compute_sha256(small_iso), expected)
+
+    def test_compare_sha256_with_full_sha256sum_line(self) -> None:
+        digest = "a" * 64
+        self.assertIsNone(compare_sha256(digest, "   "))
+        self.assertTrue(compare_sha256(digest, digest.upper()))
+        self.assertTrue(compare_sha256(digest, f"{digest}  linuxmint-22.1-cinnamon-64bit.iso"))
+        self.assertEqual(extract_sha256_token(f"SHA256: {digest}"), digest)
+        self.assertFalse(compare_sha256(digest, "b" * 64))
 
 
 if __name__ == "__main__":

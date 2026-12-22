@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 from typing import Callable, List, Optional
 
@@ -210,3 +211,26 @@ def compute_sha256(
             if progress_cb is not None:
                 progress_cb(min(done / total, 1.0))
     return digest.hexdigest()
+
+
+_SHA256_TOKEN_RE = re.compile(r"\b([a-fA-F0-9]{64})\b")
+
+
+def extract_sha256_token(raw_input: str) -> str:
+    """Extract a 64-char SHA-256 hex digest from pasted text (supports sha256sum lines)."""
+    cleaned = (raw_input or "").strip()
+    if not cleaned:
+        return ""
+    match = _SHA256_TOKEN_RE.search(cleaned)
+    if match:
+        return match.group(1).lower()
+    return cleaned.lower()
+
+
+def compare_sha256(computed_digest: str, expected_input: str) -> Optional[bool]:
+    """Compare computed SHA-256 against user-pasted checksum. Returns None if input is empty."""
+    expected = extract_sha256_token(expected_input)
+    if not expected:
+        return None
+    return computed_digest.strip().lower() == expected
+

@@ -18,6 +18,7 @@ from ..backend import get_backend
 from ..distros import (
     BOOT_KEY_GUIDE,
     DISTRO_CATALOG,
+    compare_sha256,
     compute_sha256,
     find_recent_isos,
     get_distro_by_id,
@@ -126,6 +127,8 @@ class PinguinDriveWindow(Adw.ApplicationWindow):
         self.opened_distro_name: Optional[str] = None
         self.selected_iso: Optional[IsoFileInfo] = None
         self.iso_sha256: Optional[str] = None
+        self.sha_expected_input: str = ""
+        self.sha_expanded: bool = False
         self.recent_isos: List[IsoFileInfo] = find_recent_isos()
         self.usb_drives: List[UsbDrive] = self.backend.list_usb_drives()
         self.selected_drive_id: Optional[str] = (
@@ -494,27 +497,72 @@ class PinguinDriveWindow(Adw.ApplicationWindow):
             path_lbl.set_xalign(0)
             path_lbl.set_wrap(True)
             sel_card.append(path_lbl)
-
-            sha_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-            self.sha_btn = Gtk.Button(label=t("step2.verify_sha"))
-            self.sha_btn.connect("clicked", self._on_compute_sha256)
-            sha_row.append(self.sha_btn)
-            self.sha_label = Gtk.Label(
-                label=t("step2.sha_result", digest=self.iso_sha256) if self.iso_sha256 else ""
-            )
-            self.sha_label.add_css_class("mono-box")
-            self.sha_label.set_selectable(True)
-            self.sha_label.set_wrap(True)
-            self.sha_label.set_xalign(0)
-            self.sha_label.set_hexpand(True)
-            sha_row.append(self.sha_label)
-            sel_card.append(sha_row)
         else:
             empty_lbl = Gtk.Label(label=t("step2.no_file"))
             empty_lbl.add_css_class("dim-label")
             empty_lbl.set_xalign(0)
             sel_card.append(empty_lbl)
         box.append(sel_card)
+
+        # Collapsible optional SHA256 authenticity check (beginner-friendly)
+        if self.selected_iso:
+            sha_list = Gtk.ListBox()
+            sha_list.add_css_class("boxed-list")
+            sha_list.set_selection_mode(Gtk.SelectionMode.NONE)
+
+            sha_exp = Adw.ExpanderRow()
+            sha_exp.set_use_markup(False)
+            sha_exp.set_title(t("step2.sha_expander_title"))
+            sha_exp.set_subtitle(t("step2.sha_expander_subtitle"))
+            sha_exp.set_expanded(self.sha_expanded)
+            sha_exp.connect(
+                "notify::expanded", lambda e, *_: setattr(self, "sha_expanded", e.get_expanded())
+            )
+
+            explain_box = Gtk.Box(
+                orientation=Gtk.Orientation.VERTICAL,
+                spacing=10,
+                margin_top=10,
+                margin_bottom=12,
+                margin_start=14,
+                margin_end=14,
+            )
+
+            explain_lbl = Gtk.Label(label=t("step2.sha_explain"), xalign=0, wrap=True)
+            explain_lbl.add_css_class("dim-label")
+            explain_box.append(explain_lbl)
+
+            expected_group = Gtk.ListBox()
+            expected_group.add_css_class("boxed-list")
+            self.sha_expected_entry = Adw.EntryRow()
+            self.sha_expected_entry.set_use_markup(False)
+            self.sha_expected_entry.set_title(t("step2.sha_expected_label"))
+            self.sha_expected_entry.set_text(self.sha_expected_input)
+            self.sha_expected_entry.connect("changed", self._on_sha_expected_changed)
+            expected_group.append(self.sha_expected_entry)
+            explain_box.append(expected_group)
+
+            sha_btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            self.sha_btn = Gtk.Button(label=t("step2.verify_sha"))
+            self.sha_btn.connect("clicked", self._on_compute_sha256)
+            sha_btn_row.append(self.sha_btn)
+            explain_box.append(sha_btn_row)
+
+            self.sha_status_banner = Gtk.Label(label="", xalign=0, wrap=True)
+            self.sha_status_banner.set_visible(False)
+            explain_box.append(self.sha_status_banner)
+
+            self.sha_label = Gtk.Label(label="", xalign=0, wrap=True, selectable=True)
+            self.sha_label.add_css_class("mono-box")
+            self.sha_label.add_css_class("dim-label")
+            self.sha_label.set_visible(False)
+            explain_box.append(self.sha_label)
+
+            self._refresh_sha_ui()
+
+            sha_exp.add_row(explain_box)
+            sha_list.append(sha_exp)
+            box.append(sha_list)
 
         # Recent ISOs from Downloads
         recent_title = Gtk.Label(label=t("step2.recent_title"))
@@ -587,6 +635,7 @@ class PinguinDriveWindow(Adw.ApplicationWindow):
         if gfile and gfile.get_path():
             self.selected_iso = inspect_iso_file(Path(gfile.get_path()))
             self.iso_sha256 = None
+            self.recent_isos = find_recent_isos()
             self._build_ui()
 
     def _on_pick_recent_iso(self, _btn: Gtk.Button, iso: IsoFileInfo) -> None:
@@ -598,11 +647,48 @@ class PinguinDriveWindow(Adw.ApplicationWindow):
         self.recent_isos = find_recent_isos()
         self._build_ui()
 
+    def _on_sha_expected_changed(self, entry: Adw.EntryRow) -> None:
+        self.sha_expected_input = entry.get_text()
+        self._refresh_sha_ui()
+
+    def _refresh_sha_ui(self) -> None:
+        if not hasattr(self, "sha_status_banner") or not hasattr(self, "sha_label"):
+            return
+        for cls in ("success-card", "warning-card", "info-card"):
+            self.sha_status_banner.remove_css_class(cls)
+
+        if not self.iso_sha256:
+            self.sha_status_banner.set_visible(False)
+            self.sha_label.set_visible(False)
+            return
+
+        self.sha_label.set_text(t("step2.sha_result", digest=self.iso_sha256))
+        self.sha_label.set_visible(True)
+
+        match = compare_sha256(self.iso_sha256, self.sha_expected_input)
+        if match is True:
+            self.sha_status_banner.set_text(t("step2.sha_match"))
+            self.sha_status_banner.add_css_class("success-card")
+            self.sha_status_banner.set_visible(True)
+        elif match is False:
+            self.sha_status_banner.set_text(t("step2.sha_mismatch"))
+            self.sha_status_banner.add_css_class("warning-card")
+            self.sha_status_banner.set_visible(True)
+        else:
+            self.sha_status_banner.set_text(t("step2.sha_no_expected"))
+            self.sha_status_banner.add_css_class("info-card")
+            self.sha_status_banner.set_visible(True)
+
     def _on_compute_sha256(self, _btn: Gtk.Button) -> None:
         if not self.selected_iso:
             return
+        self.sha_expanded = True
         self.sha_btn.set_sensitive(False)
-        self.sha_label.set_text(t("step2.sha_computing"))
+        self.sha_status_banner.set_text(t("step2.sha_computing"))
+        for cls in ("success-card", "warning-card"):
+            self.sha_status_banner.remove_css_class(cls)
+        self.sha_status_banner.add_css_class("info-card")
+        self.sha_status_banner.set_visible(True)
         target_path = self.selected_iso.path
 
         def worker() -> None:
@@ -613,8 +699,7 @@ class PinguinDriveWindow(Adw.ApplicationWindow):
 
     def _on_sha256_finished(self, digest: str) -> bool:
         self.iso_sha256 = digest
-        if hasattr(self, "sha_label"):
-            self.sha_label.set_text(t("step2.sha_result", digest=digest))
+        self._refresh_sha_ui()
         if hasattr(self, "sha_btn"):
             self.sha_btn.set_sensitive(True)
         return False
