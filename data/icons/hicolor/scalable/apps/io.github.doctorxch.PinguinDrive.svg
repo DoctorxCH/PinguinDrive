@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2563eb"/>
+      <stop offset="100%" stop-color="#1e40af"/>
+    </linearGradient>
+    <linearGradient id="metal" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#e5e7eb"/>
+      <stop offset="100%" stop-color="#9ca3af"/>
+    </linearGradient>
+  </defs>
+  <!-- Rounded App Tile -->
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#bg)"/>
+  <!-- USB Metal Connector -->
+  <rect x="46" y="18" width="36" height="24" rx="4" fill="url(#metal)"/>
+  <rect x="53" y="24" width="7" height="10" rx="1.5" fill="#374151"/>
+  <rect x="68" y="24" width="7" height="10" rx="1.5" fill="#374151"/>
+  <!-- USB Stick Body -->
+  <rect x="34" y="40" width="60" height="70" rx="14" fill="#0f172a"/>
+  <!-- Penguin Belly inside USB Body -->
+  <ellipse cx="64" cy="82" rx="19" ry="21" fill="#f8fafc"/>
+  <!-- Penguin Eyes -->
+  <circle cx="56" cy="59" r="4.5" fill="#ffffff"/>
+  <circle cx="72" cy="59" r="4.5" fill="#ffffff"/>
+  <circle cx="57" cy="59" r="2.2" fill="#0f172a"/>
+  <circle cx="71" cy="59" r="2.2" fill="#0f172a"/>
+  <!-- Penguin Beak -->
+  <polygon points="64,63 58,70 70,70" fill="#f59e0b"/>
+  <!-- Boot Spark / Check Indicator -->
+  <circle cx="96" cy="96" r="15" fill="#22c55e" stroke="#ffffff" stroke-width="3"/>
+  <path d="M90 96 L94.5 100.5 L103 91.5" fill="none" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

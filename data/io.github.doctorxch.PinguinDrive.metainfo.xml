@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.doctorxch.PinguinDrive</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>PinguinDrive</name>
+  <summary>Beginner-friendly Linux boot USB stick creator and USB drive formatter</summary>
+  <summary xml:lang="de">Einsteigerfreundlicher Linux-Boot-Stick-Ersteller und USB-Formatierer</summary>
+
+  <description>
+    <p>
+      PinguinDrive guides Linux beginners step by step from choosing a Linux distribution
+      to creating a verified bootable USB stick — and also restores USB sticks back to
+      full capacity afterwards. Available natively for Linux (GTK4 + Libadwaita) and as a
+      portable Windows application.
+    </p>
+    <p xml:lang="de">
+      PinguinDrive führt Linux-Einsteiger Schritt für Schritt von der Auswahl eines
+      Linux-Systems bis zum geprüften bootfähigen USB-Stick – und stellt den USB-Stick
+      danach mit einem Klick wieder normal her. Verfügbar nativ für Linux (GTK4 + Libadwaita)
+      sowie als portable Windows-Version.
+    </p>
+  </description>
+
+  <launchable type="desktop-id">io.github.doctorxch.PinguinDrive.desktop</launchable>
+
+  <url type="homepage">https://github.com/DoctorxCH/PinguinDrive</url>
+  <url type="bugtracker">https://github.com/DoctorxCH/PinguinDrive/issues</url>
+  <url type="donation">https://buymeacoffee.com/doctorxch</url>
+
+  <developer id="io.github.doctorxch">
+    <name>Martin Kurka (DoctorxCH)</name>
+  </developer>
+
+  <content_rating type="oars-1.1" />
+
+  <releases>
+    <release version="0.1.0" date="2026-12-22">
+      <description>
+        <p>Initial release with curated Linux distro guide, safe USB ISO flashing with verification, boot-key guide, and 1-click USB restore/formatting.</p>
+      </description>
+    </release>
+  </releases>
+</component>

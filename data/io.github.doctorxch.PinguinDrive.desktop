@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=PinguinDrive
+GenericName=Linux Boot Stick Creator
+GenericName[de]=Linux-Boot-Stick-Ersteller
+Comment=Create bootable Linux USB sticks and restore USB drives step by step
+Comment[de]=Erstelle Schritt für Schritt bootfähige Linux-USB-Sticks und formatiere USB-Sticks
+Exec=pinguin-drive %f
+Icon=io.github.doctorxch.PinguinDrive
+Terminal=false
+Categories=System;Utility;
+Keywords=linux;usb;iso;bootable;flash;format;rufus;etcher;pinguin;
+MimeType=application/x-cd-image;application/x-raw-disk-image;
+StartupNotify=true
+StartupWMClass=io.github.doctorxch.PinguinDrive
