@@ -198,17 +198,26 @@ class PinguinDriveWindowsApp:
 
     def _ctk_step1(self, parent: object) -> None:
         assert ctk is not None
+        top_row = ctk.CTkFrame(parent, fg_color="transparent")
+        top_row.pack(fill="x", padx=6, pady=(4, 12))
+        title_col = ctk.CTkFrame(top_row, fg_color="transparent")
+        title_col.pack(side="left", fill="x", expand=True)
         ctk.CTkLabel(
-            parent, text=t("step1.title"), font=ctk.CTkFont(size=22, weight="bold"), anchor="w"
-        ).pack(fill="x", padx=6, pady=(4, 2))
+            title_col, text=t("step1.title"), font=ctk.CTkFont(size=22, weight="bold"), anchor="w"
+        ).pack(fill="x")
         ctk.CTkLabel(
-            parent,
+            title_col,
             text=t("step1.subtitle"),
             text_color=("gray35", "gray70"),
             anchor="w",
             justify="left",
-            wraplength=820,
-        ).pack(fill="x", padx=6, pady=(0, 12))
+            wraplength=580,
+        ).pack(fill="x", pady=(2, 0))
+        ctk.CTkButton(
+            top_row,
+            text=t("step1.already_have_iso"),
+            command=lambda: self._go_step(2),
+        ).pack(side="right", padx=(12, 0), pady=6)
 
         if self.opened_distro_name:
             banner = ctk.CTkFrame(parent, fg_color=("#dbeafe", "#1e3a5f"), corner_radius=12)
@@ -278,13 +287,6 @@ class PinguinDriveWindowsApp:
 
         footer = ctk.CTkFrame(parent, fg_color="transparent")
         footer.pack(fill="x", padx=6, pady=(12, 6))
-        ctk.CTkButton(
-            footer,
-            text=t("step1.already_have_iso"),
-            fg_color="transparent",
-            border_width=1,
-            command=lambda: self._go_step(2),
-        ).pack(side="left")
         ctk.CTkButton(
             footer,
             text=t("support.subtle_link"),

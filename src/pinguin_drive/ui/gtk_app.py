@@ -319,17 +319,28 @@ class PinguinDriveWindow(Adw.ApplicationWindow):
         box.set_margin_start(18)
         box.set_margin_end(18)
 
+        top_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        title_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, hexpand=True)
         title = Gtk.Label(label=t("step1.title"))
         title.add_css_class("title-2")
         title.set_xalign(0)
         title.set_wrap(True)
-        box.append(title)
+        title_col.append(title)
 
         subtitle = Gtk.Label(label=t("step1.subtitle"))
         subtitle.add_css_class("dim-label")
         subtitle.set_xalign(0)
         subtitle.set_wrap(True)
-        box.append(subtitle)
+        title_col.append(subtitle)
+        top_header.append(title_col)
+
+        already_top_btn = Gtk.Button(label=t("step1.already_have_iso"))
+        already_top_btn.add_css_class("suggested-action")
+        already_top_btn.add_css_class("pill")
+        already_top_btn.set_valign(Gtk.Align.CENTER)
+        already_top_btn.connect("clicked", lambda *_: self._go_step(2))
+        top_header.append(already_top_btn)
+        box.append(top_header)
 
         if self.opened_distro_name:
             hint_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
@@ -390,20 +401,14 @@ class PinguinDriveWindow(Adw.ApplicationWindow):
             )
             action_btn = Gtk.Button(label=btn_label)
             action_btn.set_valign(Gtk.Align.CENTER)
-            if distro.id == "linux-mint":
-                action_btn.add_css_class("suggested-action")
             action_btn.connect("clicked", self._on_distro_clicked, distro)
             card.append(action_btn)
 
             box.append(card)
 
-        # Subtle bottom actions + discreet Buy Me a Coffee row
+        # Subtle discreet Buy Me a Coffee row at bottom
         footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         footer.set_margin_top(6)
-        skip_btn = Gtk.Button(label=t("step1.already_have_iso"))
-        skip_btn.connect("clicked", lambda *_: self._go_step(2))
-        footer.append(skip_btn)
-
         spacer = Gtk.Box()
         spacer.set_hexpand(True)
         footer.append(spacer)
