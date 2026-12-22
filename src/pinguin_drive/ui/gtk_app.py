@@ -490,6 +490,7 @@ class PinguinDriveWindow(Adw.ApplicationWindow):
             list_box.set_selection_mode(Gtk.SelectionMode.NONE)
             for iso in self.recent_isos:
                 row = Adw.ActionRow()
+                row.set_use_markup(False)
                 row.set_title(iso.name)
                 row.set_subtitle(f"{iso.size_human}  ·  {iso.path.parent}")
                 pick_btn = Gtk.Button(label="✓" if self.selected_iso and self.selected_iso.path == iso.path else t("step2.choose_file").replace("…", ""))
@@ -629,6 +630,7 @@ class PinguinDriveWindow(Adw.ApplicationWindow):
             first_check: Optional[Gtk.CheckButton] = None
             for drive in self.usb_drives:
                 row = Adw.ActionRow()
+                row.set_use_markup(False)
                 row.set_title(drive.summary_title)
                 details = drive.display_path
                 if drive.label:
@@ -956,6 +958,7 @@ class PinguinDriveWindow(Adw.ApplicationWindow):
             first_radio: Optional[Gtk.CheckButton] = None
             for drive in self.usb_drives:
                 row = Adw.ActionRow()
+                row.set_use_markup(False)
                 row.set_title(drive.summary_title)
                 row.set_subtitle(drive.display_path)
                 radio = Gtk.CheckButton()
@@ -995,6 +998,7 @@ class PinguinDriveWindow(Adw.ApplicationWindow):
         first_fs_radio: Optional[Gtk.CheckButton] = None
         for fs in self.backend.supported_filesystems():
             row = Adw.ActionRow()
+            row.set_use_markup(False)
             row.set_title(t(fs_map[fs]))
             radio = Gtk.CheckButton()
             if first_fs_radio is None:
