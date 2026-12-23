@@ -15,6 +15,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from .. import APP_ID, APP_NAME, AUTHOR_NAME, DONATE_URL, ISSUES_URL, REPO_URL, __version__
 from ..backend import get_backend
+from ..backend.base import format_bytes_human, format_eta_human
 from ..distros import (
     BOOT_KEY_GUIDE,
     DISTRO_CATALOG,
@@ -136,6 +137,8 @@ class PinguinDriveWindow(Adw.ApplicationWindow):
         )
         self.verify_after_flash: bool = True
         self.is_busy: bool = False
+        self.cancel_event: Optional[threading.Event] = None
+        self.last_flashed_drive: Optional[UsbDrive] = None
 
         # Format tab state
         self.format_drive_id: Optional[str] = self.selected_drive_id
@@ -152,6 +155,7 @@ class PinguinDriveWindow(Adw.ApplicationWindow):
         self.set_content(self._toast_overlay)
         self._setup_actions()
         self._build_ui()
+        GLib.timeout_add_seconds(3, self._auto_poll_drives)
 
     def _setup_actions(self) -> None:
         about_action = Gio.SimpleAction.new("about", None)
@@ -748,6 +752,11 @@ class PinguinDriveWindow(Adw.ApplicationWindow):
         refresh_btn.set_sensitive(not self.is_busy)
         refresh_btn.connect("clicked", self._on_refresh_drives)
         refresh_row.append(refresh_btn)
+
+        auto_hint = Gtk.Label(label=t("step3.auto_refresh_hint"))
+        auto_hint.add_css_class("dim-label")
+        auto_hint.add_css_class("caption")
+        refresh_row.append(auto_hint)
         box.append(refresh_row)
 
         selected_drive = self._get_selected_drive(self.selected_drive_id)
@@ -768,6 +777,15 @@ class PinguinDriveWindow(Adw.ApplicationWindow):
                     details += f" ({drive.filesystem})"
                 row.set_subtitle(details)
 
+                if drive.usb_generation:
+                    icon_prefix = "🐢 " if drive.is_usb2_or_slower else "⚡ "
+                    speed_badge = Gtk.Label(
+                        label=f"{icon_prefix}{drive.usb_generation}",
+                        valign=Gtk.Align.CENTER,
+                    )
+                    speed_badge.add_css_class("distro-badge")
+                    row.add_suffix(speed_badge)
+
                 radio = Gtk.CheckButton()
                 if first_check is None:
                     first_check = radio
@@ -786,6 +804,36 @@ class PinguinDriveWindow(Adw.ApplicationWindow):
             no_drv.set_xalign(0)
             no_drv.set_wrap(True)
             box.append(no_drv)
+
+        # USB speed hint (USB 2.0 vs USB 3.0)
+        if selected_drive and selected_drive.usb_speed_mbps > 0:
+            if selected_drive.is_usb2_or_slower:
+                sp_lbl = Gtk.Label(
+                    label=t("step3.usb2_hint", speed=selected_drive.usb_speed_mbps),
+                    xalign=0,
+                    wrap=True,
+                )
+                sp_lbl.add_css_class("info-card")
+                box.append(sp_lbl)
+            else:
+                sp_lbl = Gtk.Label(
+                    label=t(
+                        "step3.usb3_hint",
+                        gen=selected_drive.usb_generation or "USB 3.0",
+                        speed=selected_drive.usb_speed_mbps,
+                    ),
+                    xalign=0,
+                    wrap=True,
+                )
+                sp_lbl.add_css_class("success-card")
+                box.append(sp_lbl)
+
+        # Read-only check
+        is_read_only = selected_drive is not None and selected_drive.is_read_only
+        if is_read_only:
+            ro_lbl = Gtk.Label(label=t("step3.read_only"), xalign=0, wrap=True)
+            ro_lbl.add_css_class("warning-card")
+            box.append(ro_lbl)
 
         # Size warning check
         too_small = (
@@ -832,12 +880,21 @@ class PinguinDriveWindow(Adw.ApplicationWindow):
         self.flash_progress_bar.set_visible(self.is_busy)
         box.append(self.flash_progress_bar)
 
+        status_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        status_row.set_visible(self.is_busy)
+        self.flash_status_row = status_row
+        self.flash_spinner = Gtk.Spinner()
+        if self.is_busy:
+            self.flash_spinner.start()
+        status_row.append(self.flash_spinner)
+
         self.flash_status_label = Gtk.Label(label="")
         self.flash_status_label.add_css_class("dim-label")
         self.flash_status_label.set_xalign(0)
         self.flash_status_label.set_wrap(True)
-        self.flash_status_label.set_visible(self.is_busy)
-        box.append(self.flash_status_label)
+        self.flash_status_label.set_hexpand(True)
+        status_row.append(self.flash_status_label)
+        box.append(status_row)
 
         # Navigation
         nav = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
@@ -851,6 +908,11 @@ class PinguinDriveWindow(Adw.ApplicationWindow):
         spacer.set_hexpand(True)
         nav.append(spacer)
 
+        if self.is_busy:
+            cancel_btn = Gtk.Button(label=t("step3.cancel_flash"))
+            cancel_btn.connect("clicked", self._on_request_cancel_flash)
+            nav.append(cancel_btn)
+
         self.start_flash_btn = Gtk.Button(label=t("step3.start_flash"))
         self.start_flash_btn.add_css_class("destructive-action")
         self.start_flash_btn.set_sensitive(
@@ -858,6 +920,7 @@ class PinguinDriveWindow(Adw.ApplicationWindow):
             and selected_drive is not None
             and self.selected_iso is not None
             and not too_small
+            and not is_read_only
         )
         self.start_flash_btn.connect("clicked", self._on_request_flash)
         nav.append(self.start_flash_btn)
@@ -906,25 +969,63 @@ class PinguinDriveWindow(Adw.ApplicationWindow):
         dialog.connect("response", self._on_confirm_flash_response, drive)
         dialog.present(self)
 
+    def _auto_poll_drives(self) -> bool:
+        """Auto-detect newly plugged-in or removed USB drives without UI flicker."""
+        if not self.is_busy and (
+            (self.active_tab == "boot" and self.current_step == 3) or self.active_tab == "format"
+        ):
+            latest = self.backend.list_usb_drives()
+            old_sig = [(d.device_id, d.size_bytes, d.usb_speed_mbps, d.is_read_only) for d in self.usb_drives]
+            new_sig = [(d.device_id, d.size_bytes, d.usb_speed_mbps, d.is_read_only) for d in latest]
+            if old_sig != new_sig:
+                self.usb_drives = latest
+                valid_ids = {d.device_id for d in self.usb_drives}
+                if self.selected_drive_id not in valid_ids:
+                    self.selected_drive_id = self.usb_drives[0].device_id if self.usb_drives else None
+                if self.format_drive_id not in valid_ids:
+                    self.format_drive_id = self.usb_drives[0].device_id if self.usb_drives else None
+                self._build_ui()
+        return True
+
+    def _on_request_cancel_flash(self, _btn: Gtk.Button) -> None:
+        dlg = Adw.AlertDialog(
+            heading=t("step3.cancel_confirm_title"),
+            body=t("step3.cancel_confirm_body"),
+        )
+        dlg.add_response("keep", t("step3.confirm_cancel"))
+        dlg.add_response("abort", t("step3.cancel_confirm_yes"))
+        dlg.set_response_appearance("abort", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.connect("response", self._on_confirm_cancel_response)
+        dlg.present(self)
+
+    def _on_confirm_cancel_response(self, _dlg: Adw.AlertDialog, response: str) -> None:
+        if response == "abort" and self.cancel_event is not None:
+            self.cancel_event.set()
+
     def _on_confirm_flash_response(
         self, _dialog: Adw.AlertDialog, response: str, drive: UsbDrive
     ) -> None:
         if response != "proceed" or not self.selected_iso:
             return
         self.is_busy = True
+        self.cancel_event = threading.Event()
+        self.last_flashed_drive = drive
         self._build_ui()
         self.flash_progress_bar.set_visible(True)
-        self.flash_status_label.set_visible(True)
+        self.flash_status_row.set_visible(True)
         self.flash_status_label.set_text(t("step3.progress_prepare"))
 
         iso_path = self.selected_iso.path
         verify = self.verify_after_flash
+        cancel_ev = self.cancel_event
 
         def on_progress(update: ProgressUpdate) -> None:
             GLib.idle_add(self._apply_flash_progress, update)
 
         def worker() -> None:
-            result = self.backend.flash_iso(iso_path, drive, verify=verify, progress_cb=on_progress)
+            result = self.backend.flash_iso(
+                iso_path, drive, verify=verify, progress_cb=on_progress, cancel_event=cancel_ev
+            )
             GLib.idle_add(self._on_flash_complete, result)
 
         threading.Thread(target=worker, daemon=True).start()
@@ -934,23 +1035,51 @@ class PinguinDriveWindow(Adw.ApplicationWindow):
             return False
         self.flash_progress_bar.set_fraction(max(0.0, min(1.0, update.fraction)))
         pct = int(round(update.fraction * 100))
+        done_str = format_bytes_human(update.bytes_done)
+        total_str = format_bytes_human(update.bytes_total)
+        eta_str = format_eta_human(update.eta_seconds, lang=get_language())
         if update.phase == "prepare":
             self.flash_status_label.set_text(t("step3.progress_prepare"))
         elif update.phase == "writing":
             self.flash_status_label.set_text(
-                t("step3.progress_writing", percent=pct, speed=update.speed_mb_s)
+                t(
+                    "step3.progress_writing",
+                    done=done_str,
+                    total=total_str,
+                    percent=pct,
+                    speed=update.speed_mb_s,
+                    eta=eta_str,
+                )
             )
         elif update.phase == "syncing":
             self.flash_status_label.set_text(t("step3.progress_syncing"))
         elif update.phase == "verifying":
-            self.flash_status_label.set_text(t("step3.progress_verifying", percent=pct))
+            self.flash_status_label.set_text(
+                t("step3.progress_verifying", done=done_str, total=total_str, percent=pct)
+            )
         return False
+
+    def _send_done_notification(self) -> None:
+        app = self.get_application()
+        if app is None:
+            return
+        try:
+            note = Gio.Notification.new(t("step4.notify_title"))
+            note.set_body(t("step4.notify_body"))
+            app.send_notification("flash-complete", note)
+        except Exception:
+            pass
 
     def _on_flash_complete(self, result: OperationResult) -> bool:
         self.is_busy = False
+        self.cancel_event = None
         if result.success:
             self.current_step = 4
             self._build_ui()
+            self._send_done_notification()
+        elif result.message == "CANCELLED":
+            self._build_ui()
+            self._show_toast(t("step3.cancelled_notice"))
         else:
             self._build_ui()
             err_dlg = Adw.AlertDialog(heading=t("step3.error_title"), body=result.message)
@@ -1021,8 +1150,13 @@ class PinguinDriveWindow(Adw.ApplicationWindow):
 
         actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         actions.set_margin_top(6)
+        if self.last_flashed_drive is not None:
+            eject_btn = Gtk.Button(label=f"⏏  {t('step4.eject_button')}")
+            eject_btn.add_css_class("suggested-action")
+            eject_btn.connect("clicked", self._on_eject_flashed_drive)
+            actions.append(eject_btn)
+
         again_btn = Gtk.Button(label=t("step4.create_another"))
-        again_btn.add_css_class("suggested-action")
         again_btn.connect("clicked", lambda *_: self._go_step(1))
         actions.append(again_btn)
 
@@ -1042,6 +1176,18 @@ class PinguinDriveWindow(Adw.ApplicationWindow):
 
         box.append(actions)
         return box
+
+    def _on_eject_flashed_drive(self, btn: Gtk.Button) -> None:
+        if not self.last_flashed_drive:
+            return
+        btn.set_sensitive(False)
+        res = self.backend.eject_drive(self.last_flashed_drive)
+        if res.success:
+            self.last_flashed_drive = None
+            self._show_toast(t("step4.ejected_toast"))
+        else:
+            btn.set_sensitive(True)
+            self._show_toast(t("step4.eject_error", error=res.message))
 
     # ------------------------------------------------------------------
     # Tab 2: Restore / Format USB Stick

@@ -57,6 +57,13 @@ class UsbDrive:
     label: str = ""
     bus_type: str = "USB"
     is_removable: bool = True
+    usb_speed_mbps: int = 0  # e.g. 480 (USB 2.0), 5000 (USB 3.0), 10000 (USB 3.2)
+    usb_generation: str = ""  # e.g. "USB 2.0", "USB 3.0", "USB 3.2"
+    is_read_only: bool = False
+
+    @property
+    def is_usb2_or_slower(self) -> bool:
+        return 0 < self.usb_speed_mbps <= 480
 
     @property
     def size_gb(self) -> float:
@@ -93,6 +100,7 @@ class ProgressUpdate:
     bytes_done: int = 0
     bytes_total: int = 0
     speed_mb_s: float = 0.0
+    eta_seconds: Optional[int] = None
     message: str = ""
 
 

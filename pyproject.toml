@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pinguin-drive"
-version = "0.1.0"
+version = "0.2.0"
 description = "Beginner-friendly Linux USB boot stick creator & USB drive formatter for Linux (GTK4) and Windows (Portable .exe)"
 readme = "README.md"
 license = { text = "MIT" }

@@ -9,15 +9,18 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
+from collections import deque
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Deque, Dict, List, Optional, Tuple
 
 from ..models import FormatFilesystem, OperationResult, ProgressUpdate, UsbDrive
 from .base import (
     CRITICAL_LINUX_MOUNTPOINTS,
     DriveBackend,
     ProgressCallback,
+    classify_usb_speed,
     sanitize_volume_label,
     validate_iso_path,
 )
@@ -64,7 +67,33 @@ def _is_truthy(value: Any) -> bool:
     return False
 
 
-def parse_lsblk_usb_drives(lsblk_json: Dict[str, Any]) -> List[UsbDrive]:
+def _detect_linux_usb_speed_mbps(block_name: str) -> int:
+    """Walk sysfs parent chain for /sys/block/<name>/device to read USB speed in Mbit/s."""
+    if not block_name:
+        return 0
+    sys_dev = Path("/sys/block") / block_name / "device"
+    if not sys_dev.exists():
+        return 0
+    try:
+        cur = sys_dev.resolve()
+        for _ in range(8):
+            speed_file = cur / "speed"
+            if speed_file.is_file():
+                raw = speed_file.read_text(encoding="utf-8", errors="ignore").strip()
+                if raw.isdigit():
+                    return int(raw)
+            if cur.parent == cur:
+                break
+            cur = cur.parent
+    except OSError:
+        return 0
+    return 0
+
+
+def parse_lsblk_usb_drives(
+    lsblk_json: Dict[str, Any],
+    speed_lookup: Optional[Any] = None,
+) -> List[UsbDrive]:
     """Parse `lsblk -J -b` JSON output and return ONLY safe removable USB disks."""
     drives: List[UsbDrive] = []
     for dev in lsblk_json.get("blockdevices") or []:
@@ -73,7 +102,8 @@ def parse_lsblk_usb_drives(lsblk_json: Dict[str, Any]) -> List[UsbDrive]:
         if str(dev.get("type", "")).lower() != "disk":
             continue
 
-        path = str(dev.get("path") or f"/dev/{dev.get('name', '')}").strip()
+        dev_name = str(dev.get("name") or "").strip()
+        path = str(dev.get("path") or f"/dev/{dev_name}").strip()
         if not path.startswith("/dev/") or any(
             path.startswith(prefix) for prefix in ("/dev/loop", "/dev/zram", "/dev/ram")
         ):
@@ -99,6 +129,12 @@ def parse_lsblk_usb_drives(lsblk_json: Dict[str, Any]) -> List[UsbDrive]:
         vendor = str(dev.get("vendor") or "").strip()
         model = str(dev.get("model") or "").strip()
         display_name = " ".join(part for part in (vendor, model) if part) or "USB Drive"
+        speed_mbps = (
+            int(speed_lookup(dev_name))
+            if callable(speed_lookup)
+            else _detect_linux_usb_speed_mbps(dev_name)
+        )
+        is_ro = _is_truthy(dev.get("ro"))
 
         drives.append(
             UsbDrive(
@@ -111,6 +147,9 @@ def parse_lsblk_usb_drives(lsblk_json: Dict[str, Any]) -> List[UsbDrive]:
                 label=_collect_first_meta(dev, "label"),
                 bus_type=tran.upper() or "USB",
                 is_removable=True,
+                usb_speed_mbps=speed_mbps,
+                usb_generation=classify_usb_speed(speed_mbps),
+                is_read_only=is_ro,
             )
         )
     return drives
@@ -123,7 +162,7 @@ def list_linux_usb_drives() -> List[UsbDrive]:
         "-J",
         "-b",
         "-o",
-        "NAME,PATH,SIZE,MODEL,VENDOR,TRAN,RM,TYPE,HOTPLUG,MOUNTPOINTS,FSTYPE,LABEL",
+        "NAME,PATH,SIZE,MODEL,VENDOR,TRAN,RM,RO,TYPE,HOTPLUG,MOUNTPOINTS,FSTYPE,LABEL",
     ]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=10)
@@ -140,6 +179,7 @@ def _emit_json_progress(update: ProgressUpdate) -> None:
         "bytes_done": update.bytes_done,
         "bytes_total": update.bytes_total,
         "speed_mb_s": round(update.speed_mb_s, 2),
+        "eta_seconds": update.eta_seconds,
         "message": update.message,
     }
     print(json.dumps(payload, ensure_ascii=False), flush=True)
@@ -208,6 +248,7 @@ def run_linux_flash_helper(iso_path: Path, device_path: str, verify: bool = True
         written = 0
         start_ts = time.monotonic()
         last_emit = 0.0
+        samples: Deque[Tuple[float, int]] = deque([(start_ts, 0)], maxlen=16)
 
         # Use O_DSYNC so progress and MB/s reflect real physical USB writes rather
         # than filling the Linux RAM page cache and stalling for minutes at fsync().
@@ -224,9 +265,14 @@ def run_linux_flash_helper(iso_path: Path, device_path: str, verify: bool = True
                     written += len(chunk)
 
                     now = time.monotonic()
+                    samples.append((now, written))
                     if now - last_emit >= 0.25 or written >= iso_size:
-                        elapsed = max(now - start_ts, 0.001)
-                        speed = (written / (1024 * 1024)) / elapsed
+                        win_t0, win_b0 = samples[0]
+                        win_dt = max(now - win_t0, 0.001)
+                        speed_bps = max((written - win_b0) / win_dt, 1.0)
+                        speed = speed_bps / (1024 * 1024)
+                        remaining = max(iso_size - written, 0)
+                        eta = int(round(remaining / speed_bps)) if remaining > 0 else 0
                         frac = min(written / iso_size, 1.0)
                         _emit_json_progress(
                             ProgressUpdate(
@@ -235,6 +281,7 @@ def run_linux_flash_helper(iso_path: Path, device_path: str, verify: bool = True
                                 bytes_done=written,
                                 bytes_total=iso_size,
                                 speed_mb_s=speed,
+                                eta_seconds=eta,
                             )
                         )
                         last_emit = now
@@ -440,6 +487,7 @@ class LinuxDriveBackend(DriveBackend):
         self,
         extra_args: List[str],
         progress_cb: Optional[ProgressCallback],
+        cancel_event: Optional[threading.Event] = None,
     ) -> OperationResult:
         try:
             cmd = self._build_helper_cmd(extra_args)
@@ -449,6 +497,7 @@ class LinuxDriveBackend(DriveBackend):
         last_error = ""
         final_sha: Optional[str] = None
         done_seen = False
+        cancelled = False
 
         try:
             proc = subprocess.Popen(
@@ -458,6 +507,22 @@ class LinuxDriveBackend(DriveBackend):
                 text=True,
                 bufsize=1,
             )
+
+            def _watch_cancel() -> None:
+                nonlocal cancelled
+                while proc.poll() is None:
+                    if cancel_event is not None and cancel_event.is_set():
+                        cancelled = True
+                        try:
+                            proc.terminate()
+                        except Exception:
+                            pass
+                        return
+                    time.sleep(0.2)
+
+            if cancel_event is not None:
+                threading.Thread(target=_watch_cancel, daemon=True).start()
+
             assert proc.stdout is not None
             for raw_line in proc.stdout:
                 line = raw_line.strip()
@@ -467,12 +532,14 @@ class LinuxDriveBackend(DriveBackend):
                     data = json.loads(line)
                 except json.JSONDecodeError:
                     continue
+                eta_raw = data.get("eta_seconds")
                 update = ProgressUpdate(
                     phase=str(data.get("phase", "")),
                     fraction=float(data.get("fraction", 0.0)),
                     bytes_done=int(data.get("bytes_done", 0)),
                     bytes_total=int(data.get("bytes_total", 0)),
                     speed_mb_s=float(data.get("speed_mb_s", 0.0)),
+                    eta_seconds=int(eta_raw) if eta_raw is not None else None,
                     message=str(data.get("message", "")),
                 )
                 if update.phase == "error":
@@ -487,6 +554,8 @@ class LinuxDriveBackend(DriveBackend):
             stderr_text = proc.stderr.read().strip() if proc.stderr else ""
             rc = proc.wait()
 
+            if cancelled or (cancel_event is not None and cancel_event.is_set()):
+                return OperationResult(success=False, message="CANCELLED")
             if rc == 0 and done_seen:
                 return OperationResult(success=True, message="OK", sha256=final_sha)
             if rc in (126, 127):
@@ -509,11 +578,12 @@ class LinuxDriveBackend(DriveBackend):
         drive: UsbDrive,
         verify: bool = True,
         progress_cb: Optional[ProgressCallback] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> OperationResult:
         args = ["--helper-flash", "--iso", str(iso_path), "--device", drive.device_id]
         if verify:
             args.append("--verify")
-        return self._run_helper(args, progress_cb)
+        return self._run_helper(args, progress_cb, cancel_event=cancel_event)
 
     def format_drive(
         self,
@@ -533,3 +603,53 @@ class LinuxDriveBackend(DriveBackend):
             safe_label,
         ]
         return self._run_helper(args, progress_cb)
+
+    def eject_drive(self, drive: UsbDrive) -> OperationResult:
+        """Safely unmount all partitions and power off a USB drive via udisksctl."""
+        try:
+            udisks = shutil.which("udisksctl")
+            if udisks:
+                # Unmount mounted partitions cleanly without needing root
+                ls_proc = subprocess.run(
+                    ["lsblk", "-ln", "-o", "PATH,MOUNTPOINT", drive.device_id],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=8,
+                )
+                for line in ls_proc.stdout.splitlines():
+                    parts = line.strip().split(None, 1)
+                    if len(parts) == 2 and parts[1]:
+                        subprocess.run(
+                            [udisks, "unmount", "-b", parts[0]],
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                            timeout=15,
+                        )
+                po = subprocess.run(
+                    [udisks, "power-off", "-b", drive.device_id],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=15,
+                )
+                if po.returncode == 0:
+                    return OperationResult(success=True, message="OK")
+                return OperationResult(
+                    success=False,
+                    message=po.stderr.strip() or po.stdout.strip() or "udisksctl power-off failed",
+                )
+            if shutil.which("eject"):
+                ej = subprocess.run(
+                    ["eject", drive.device_id],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=15,
+                )
+                if ej.returncode == 0:
+                    return OperationResult(success=True, message="OK")
+            return OperationResult(success=False, message="udisksctl / eject not available.")
+        except Exception as exc:
+            return OperationResult(success=False, message=str(exc))

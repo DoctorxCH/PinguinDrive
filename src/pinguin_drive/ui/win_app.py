@@ -20,6 +20,7 @@ except Exception:
 
 from .. import APP_NAME, AUTHOR_NAME, DONATE_URL, ISSUES_URL, REPO_URL, __version__
 from ..backend import get_backend
+from ..backend.base import format_bytes_human, format_eta_human
 from ..distros import (
     BOOT_KEY_GUIDE,
     DISTRO_CATALOG,
@@ -78,6 +79,7 @@ class PinguinDriveWindowsApp:
         )
         self.verify_after_flash: bool = True
         self.is_busy: bool = False
+        self.last_flashed_drive: Optional[UsbDrive] = None
 
         self.format_drive_id: Optional[str] = self.selected_drive_id
         self.format_fs: FormatFilesystem = FormatFilesystem.EXFAT
@@ -90,6 +92,7 @@ class PinguinDriveWindowsApp:
             self.current_step = 2
 
         self._build_ui()
+        self.root.after(3000, self._auto_poll_drives)
 
     def _clear_root(self) -> None:
         for child in self.root.winfo_children():
@@ -887,17 +890,43 @@ class PinguinDriveWindowsApp:
             self.win_flash_bar.set(max(0.0, min(1.0, update.fraction)))
         if hasattr(self, "win_flash_status"):
             pct = int(round(update.fraction * 100))
+            done_str = format_bytes_human(update.bytes_done)
+            total_str = format_bytes_human(update.bytes_total)
+            eta_str = format_eta_human(update.eta_seconds, lang=get_language())
             if update.phase == "prepare":
                 txt = t("step3.progress_prepare")
             elif update.phase == "writing":
-                txt = t("step3.progress_writing", percent=pct, speed=update.speed_mb_s)
+                txt = t(
+                    "step3.progress_writing",
+                    done=done_str,
+                    total=total_str,
+                    percent=pct,
+                    speed=update.speed_mb_s,
+                    eta=eta_str,
+                )
             elif update.phase == "syncing":
                 txt = t("step3.progress_syncing")
             elif update.phase == "verifying":
-                txt = t("step3.progress_verifying", percent=pct)
+                txt = t("step3.progress_verifying", done=done_str, total=total_str, percent=pct)
             else:
                 txt = update.message
             self.win_flash_status.configure(text=txt)
+
+    def _auto_poll_drives(self) -> None:
+        if not self.is_busy and (
+            (self.active_tab == "boot" and self.current_step == 3) or self.active_tab == "format"
+        ):
+            latest = self.backend.list_usb_drives()
+            old_sig = [(d.device_id, d.size_bytes, d.is_read_only) for d in self.usb_drives]
+            new_sig = [(d.device_id, d.size_bytes, d.is_read_only) for d in latest]
+            if old_sig != new_sig:
+                self.usb_drives = latest
+                valid = {d.device_id for d in self.usb_drives}
+                if self.selected_drive_id not in valid:
+                    self.selected_drive_id = self.usb_drives[0].device_id if self.usb_drives else None
+                if self.format_drive_id not in valid:
+                    self.format_drive_id = self.usb_drives[0].device_id if self.usb_drives else None
+                self._build_ui()
 
     def _on_win_flash_done(self, result: OperationResult) -> None:
         self.is_busy = False

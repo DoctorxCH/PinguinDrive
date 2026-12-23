@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import unittest
 
-from pinguin_drive.backend.base import sanitize_volume_label
+from pinguin_drive.backend.base import (
+    classify_usb_speed,
+    format_bytes_human,
+    format_eta_human,
+    sanitize_volume_label,
+)
 from pinguin_drive.backend.linux import _first_partition_path, parse_lsblk_usb_drives
 from pinguin_drive.models import FormatFilesystem
 
@@ -98,6 +103,42 @@ class TestLinuxBackend(unittest.TestCase):
     def test_first_partition_path(self) -> None:
         self.assertEqual(_first_partition_path("/dev/sdb"), "/dev/sdb1")
         self.assertEqual(_first_partition_path("/dev/mmcblk0"), "/dev/mmcblk0p1")
+
+    def test_usb_speed_classification_and_eta_formatting(self) -> None:
+        self.assertEqual(classify_usb_speed(480), "USB 2.0")
+        self.assertEqual(classify_usb_speed(5000), "USB 3.0")
+        self.assertEqual(classify_usb_speed(10000), "USB 3.2")
+        self.assertEqual(classify_usb_speed(0), "")
+
+        self.assertEqual(format_bytes_human(512 * 1024 * 1024), "512 MB")
+        self.assertEqual(format_bytes_human(2 * 1024 ** 3), "2.00 GB")
+
+        self.assertEqual(format_eta_human(125, lang="de"), "~2 Min. 05 Sek.")
+        self.assertEqual(format_eta_human(45, lang="en"), "~45s")
+        self.assertEqual(format_eta_human(None, lang="de"), "…")
+
+    def test_usb_speed_and_readonly_parsed_from_lsblk(self) -> None:
+        sample = {
+            "blockdevices": [
+                {
+                    "name": "sdb",
+                    "path": "/dev/sdb",
+                    "size": 16000000000,
+                    "model": "DataTraveler 2.0",
+                    "vendor": "Kingston",
+                    "tran": "usb",
+                    "rm": True,
+                    "ro": True,
+                    "type": "disk",
+                    "hotplug": True,
+                }
+            ]
+        }
+        drives = parse_lsblk_usb_drives(sample, speed_lookup=lambda _name: 480)
+        self.assertEqual(len(drives), 1)
+        self.assertTrue(drives[0].is_usb2_or_slower)
+        self.assertEqual(drives[0].usb_generation, "USB 2.0")
+        self.assertTrue(drives[0].is_read_only)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 """PinguinDrive - Beginner-friendly Linux Boot USB Creator & USB Formatter (Linux + Windows Portable)."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 APP_ID = "io.github.doctorxch.PinguinDrive"
 APP_NAME = "PinguinDrive"
 AUTHOR_NAME = "Martin Kurka (DoctorxCH)"

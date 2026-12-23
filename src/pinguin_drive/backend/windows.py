@@ -10,12 +10,20 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from collections import deque
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Deque, Dict, List, Optional, Tuple
 
 from ..models import FormatFilesystem, OperationResult, ProgressUpdate, UsbDrive
-from .base import DriveBackend, ProgressCallback, sanitize_volume_label, validate_iso_path
+from .base import (
+    DriveBackend,
+    ProgressCallback,
+    classify_usb_speed,
+    sanitize_volume_label,
+    validate_iso_path,
+)
 
 WIN_CHUNK_SIZE = 1024 * 1024  # 1 MiB (sector-aligned)
 SECTOR_SIZE = 512
@@ -47,6 +55,7 @@ foreach ($d in $disks) {
         BusType = [string]$d.BusType
         IsSystem = [bool]$d.IsSystem
         IsBoot = [bool]$d.IsBoot
+        IsReadOnly = [bool]$d.IsReadOnly
         DriveLetters = $letters
         FileSystem = $fs
         Label = $label
@@ -106,6 +115,9 @@ def parse_windows_usb_drives(
                 label=str(item.get("Label") or "").strip(),
                 bus_type="USB",
                 is_removable=True,
+                usb_speed_mbps=int(item.get("UsbSpeedMbps") or 0),
+                usb_generation=classify_usb_speed(int(item.get("UsbSpeedMbps") or 0)),
+                is_read_only=bool(item.get("IsReadOnly")),
             )
         )
     return drives
@@ -143,6 +155,7 @@ def _write_status_file(status_file: Optional[Path], update: ProgressUpdate) -> N
         "bytes_done": update.bytes_done,
         "bytes_total": update.bytes_total,
         "speed_mb_s": round(update.speed_mb_s, 2),
+        "eta_seconds": update.eta_seconds,
         "message": update.message,
     }
     if status_file is None:
@@ -234,6 +247,7 @@ def run_windows_flash_helper(
         written = 0
         start_ts = time.monotonic()
         last_emit = 0.0
+        samples: Deque[Tuple[float, int]] = deque([(start_ts, 0)], maxlen=16)
 
         with iso_path.open("rb") as src, open(raw_path, "r+b", buffering=0) as dst:
             while True:
@@ -248,9 +262,14 @@ def run_windows_flash_helper(
                 written += len(chunk)
 
                 now = time.monotonic()
+                samples.append((now, written))
                 if now - last_emit >= 0.25 or written >= iso_size:
-                    elapsed = max(now - start_ts, 0.001)
-                    speed = (written / (1024 * 1024)) / elapsed
+                    win_t0, win_b0 = samples[0]
+                    win_dt = max(now - win_t0, 0.001)
+                    speed_bps = max((written - win_b0) / win_dt, 1.0)
+                    speed = speed_bps / (1024 * 1024)
+                    remaining = max(iso_size - written, 0)
+                    eta = int(round(remaining / speed_bps)) if remaining > 0 else 0
                     frac = min(written / iso_size, 1.0)
                     _write_status_file(
                         status_file,
@@ -260,6 +279,7 @@ def run_windows_flash_helper(
                             bytes_done=written,
                             bytes_total=iso_size,
                             speed_mb_s=speed,
+                            eta_seconds=eta,
                         ),
                     )
                     last_emit = now
@@ -470,6 +490,7 @@ class WindowsDriveBackend(DriveBackend):
         except Exception:
             return None
         if progress_cb is not None:
+            eta_raw = data.get("eta_seconds")
             progress_cb(
                 ProgressUpdate(
                     phase=str(data.get("phase", "")),
@@ -477,6 +498,7 @@ class WindowsDriveBackend(DriveBackend):
                     bytes_done=int(data.get("bytes_done", 0)),
                     bytes_total=int(data.get("bytes_total", 0)),
                     speed_mb_s=float(data.get("speed_mb_s", 0.0)),
+                    eta_seconds=int(eta_raw) if eta_raw is not None else None,
                     message=str(data.get("message", "")),
                 )
             )
@@ -506,6 +528,7 @@ class WindowsDriveBackend(DriveBackend):
         drive: UsbDrive,
         verify: bool = True,
         progress_cb: Optional[ProgressCallback] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> OperationResult:
         args = ["--helper-flash", "--iso", str(iso_path), "--device", drive.device_id]
         if verify:
@@ -530,3 +553,25 @@ class WindowsDriveBackend(DriveBackend):
             safe_label,
         ]
         return self._launch_elevated_and_wait(args, progress_cb)
+
+    def eject_drive(self, drive: UsbDrive) -> OperationResult:
+        """Safely eject a Windows USB drive via Shell.Application."""
+        if not drive.mountpoints:
+            return OperationResult(success=True, message="OK")
+        try:
+            letter = drive.mountpoints[0].rstrip("\\")
+            ps = (
+                f"$sh = New-Object -ComObject Shell.Application; "
+                f"$sh.Namespace(17).ParseName('{letter}').InvokeVerb('Eject')"
+            )
+            subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+                creationflags=_creation_flags(),
+            )
+            return OperationResult(success=True, message="OK")
+        except Exception as exc:
+            return OperationResult(success=False, message=str(exc))

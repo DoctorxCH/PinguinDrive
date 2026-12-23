@@ -35,6 +35,11 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.2.0" date="2026-12-23">
+      <description>
+        <p>Added USB 2.0/3.0 speed detection, real-time O_DSYNC write speed &amp; ETA, auto-refresh for USB drives, safe cancel &amp; eject, desktop notifications, and beginner-friendly collapsible SHA-256 verification.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-22">
       <description>
         <p>Initial release with curated Linux distro guide, safe USB ISO flashing with verification, boot-key guide, and 1-click USB restore/formatting.</p>
